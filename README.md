@@ -123,6 +123,7 @@ Projeto desenvolvido em equipe pelos seguintes integrantes:
 - Carlos Gomes
 - Arley Pereira
 - Kaio Renan
+- Miguel Guilherme
 - Paollo Rezende
 
 🎓 Finalidade educacional
