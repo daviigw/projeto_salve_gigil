@@ -24,6 +24,7 @@ pelo próprio jogo, então ele nunca fecha por falta de imagem ou som):
 
 Controles:
     WASD / Setas ... mover          E ...... interagir
+    Celular ........ direcional na tela + E para interagir + pausa
     Esc ............ pausa          M ...... ligar/desligar o som
     F11 ............ tela cheia     R ...... jogar de novo (tela final)
 
@@ -32,6 +33,7 @@ Opções rápidas ficam logo abaixo (USAR_FASE_3, ESCALA_JOGADOR...).
 
 import math
 import os
+import sys
 import random
 from array import array
 from collections import deque
@@ -49,7 +51,7 @@ ALTURA = 600
 FPS = 60
 
 # ---- opções que você pode mudar à vontade ----
-USAR_FASE_3 = True                     # False: o jogo termina depois da fase 2
+USAR_FASE_3 = True                     # a campanha completa mantém as fases 1 a 7
 GIGIL_IMAGEM_OLHA_PARA_DIREITA = True  # se a GIGIL andar "de costas", troque
 ESCALA_JOGADOR = 1.0                   # tamanho do jogador (1.0 = tamanho original da spritesheet)
 MOSTRAR_FPS = False                    # mostra os quadros por segundo no canto
@@ -60,10 +62,12 @@ CREDITOS = [
     ("Projeto escolar de jogo 2D", "texto"),
     ("", "texto"),
     ("Programação e fases", "subtitulo"),
-    ("(escreva aqui os nomes da equipe)", "texto"),
+    ("Davi Guilherme, Cauan Ícaro e Carlos Gomes", "texto"),
+    ("Arley Pereira, Kaio Renan e Paollo Rezende", "texto"),
+    ("Miguel Guilherme, Matheus Victor e Marcos Pereira", "texto"),
     ("", "texto"),
     ("Arte do personagem e da GIGIL", "subtitulo"),
-    ("(escreva aqui quem desenhou)", "texto"),
+    ("Equipe de desenvolvimento", "texto"),
     ("", "texto"),
     ("Feito com Python e Pygame", "texto"),
     ("Obrigado por jogar!", "subtitulo"),
@@ -99,6 +103,103 @@ relogio = pygame.time.Clock()
 # Superfície interna: mantém as coordenadas do jogo
 # mesmo quando a janela muda de tamanho.
 jogo = pygame.Surface((LARGURA, ALTURA))
+
+# Controles touchscreen (Android): direcional virtual + interagir/pausar.
+# As posições são calculadas na resolução interna para funcionar em qualquer tela.
+touch_direcoes = {"cima": False, "baixo": False, "esquerda": False, "direita": False}
+touch_ativos = {}  # id do dedo/mouse -> controle pressionado
+DISPOSITIVO_ANDROID = (sys.platform == "android" or "ANDROID_ARGUMENT" in os.environ or "P4A_BOOTSTRAP" in os.environ)
+CONTROLES_TOUCH = DISPOSITIVO_ANDROID
+
+
+def posicao_interna_toque(pos_normalizada):
+    """Converte coordenadas normalizadas do toque para a tela interna 900x600."""
+    largura, altura = tela.get_size()
+    x = pos_normalizada[0] * largura
+    y = pos_normalizada[1] * altura
+    # A imagem do jogo ocupa a janela inteira; o toque usa a mesma escala.
+    return (x / (largura / LARGURA), y / (altura / ALTURA))
+
+
+# Geometria única: desenho e área de toque compartilham os mesmos centros.
+TOUCH_BOTOES = {
+    "cima": (105, 405, 38), "baixo": (105, 505, 38),
+    "esquerda": (55, 455, 38), "direita": (155, 455, 38),
+    "interagir": (765, 455, 48), "pausar": (845, 455, 34),
+}
+
+
+def controle_tocado(pos):
+    x, y = pos
+    if x < 0 or y < 0 or x > LARGURA or y > ALTURA:
+        return None
+    for nome, (cx, cy, raio) in TOUCH_BOTOES.items():
+        if (x-cx)**2 + (y-cy)**2 <= raio**2:
+            return nome
+    return None
+
+
+def atualizar_controle_touch(evento, identificador, pos):
+    if not CONTROLES_TOUCH:
+        return
+    nome = controle_tocado(pos)
+    if evento in (pygame.FINGERDOWN, pygame.MOUSEBUTTONDOWN):
+        if estado == "menu":
+            iniciar_cutscene("intro")
+            return
+        if estado in ("cutscene_intro", "cutscene_outro"):
+            avancar_cutscene()
+            return
+        if estado == "instrucoes":
+            globals()["estado"] = instrucoes_origem
+            return
+        if estado == "final":
+            iniciar_cutscene("intro")
+            return
+        if nome:
+            touch_ativos[identificador] = nome
+            if nome == "interagir":
+                if estado == "jogando":
+                    interagir()
+                elif estado == "lendo":
+                    globals()["estado"] = "jogando"
+            elif nome == "pausar" and estado in ("jogando", "pausa"):
+                globals()["estado"] = "pausa" if estado == "jogando" else "jogando"
+    elif evento in (pygame.FINGERUP, pygame.MOUSEBUTTONUP):
+        touch_ativos.pop(identificador, None)
+    elif evento in (pygame.FINGERMOTION, pygame.MOUSEMOTION):
+        if identificador in touch_ativos:
+            if nome in ("cima", "baixo", "esquerda", "direita"):
+                touch_ativos[identificador] = nome
+            elif nome is None:
+                touch_ativos.pop(identificador, None)
+    for direcao in touch_direcoes:
+        touch_direcoes[direcao] = direcao in touch_ativos.values()
+
+
+def desenhar_controles_touch(alvo):
+    if not CONTROLES_TOUCH:
+        return
+    for nome, (cx, cy, raio) in TOUCH_BOTOES.items():
+        pressionado = nome in touch_ativos.values()
+        cor = (55, 175, 210, 190) if pressionado else (20, 30, 48, 150)
+        camada = pygame.Surface((raio*2+4, raio*2+4), pygame.SRCALPHA)
+        centro = (raio+2, raio+2)
+        pygame.draw.circle(camada, cor, centro, raio)
+        pygame.draw.circle(camada, (220, 240, 255, 220), centro, raio, 3)
+        alvo.blit(camada, (cx-raio-2, cy-raio-2))
+        if nome in ("cima", "baixo", "esquerda", "direita"):
+            vetores = {
+                "cima": [(cx, cy-13), (cx-12, cy+8), (cx+12, cy+8)],
+                "baixo": [(cx, cy+13), (cx-12, cy-8), (cx+12, cy-8)],
+                "esquerda": [(cx-13, cy), (cx+8, cy-12), (cx+8, cy+12)],
+                "direita": [(cx+13, cy), (cx-8, cy-12), (cx-8, cy+12)],
+            }
+            pygame.draw.polygon(alvo, BRANCO, vetores[nome])
+        else:
+            simbolo = "E" if nome == "interagir" else "II"
+            img = fonte_barra.render(simbolo, True, BRANCO)
+            alvo.blit(img, (cx-img.get_width()//2, cy-img.get_height()//2))
 
 try:
     PASTA_BASE = os.path.dirname(os.path.abspath(__file__))
@@ -321,45 +422,54 @@ def carregar_imagem(nome):
 
 
 def carregar_sprites_gigil():
-    """Carrega o spritesheet 5x5 de GIGIL em assets/gigil_spritesheet.png.
-    A terceira linha contém os quadros laterais de caminhada e a última
-    linha contém poses sentadas para usar como repouso.
-    """
-    imagem = carregar_imagem("gigil_spritesheet.png")
+    """Carrega apenas as poses em pé/laterais da folha, sem misturar vistas."""
+    imagem = carregar_imagem("gigil_sheet.png")
+    if imagem is None:
+        imagem = carregar_imagem("gigil_spritesheet.png")
     if imagem is None:
         return None
 
     largura, altura = imagem.get_size()
-    cel_w, cel_h = largura // 5, altura // 5
-
-    def recortar(linha, coluna):
-        celula = pygame.Rect(coluna * cel_w, linha * cel_h, cel_w, cel_h)
-        quadro = imagem.subsurface(celula).copy()
-        caixa = quadro.get_bounding_rect(min_alpha=12)
+    colunas, linhas = 5, 6
+    quadros = []
+    for coluna in range(colunas):
+        x0 = round(coluna * largura / colunas)
+        x1 = round((coluna + 1) * largura / colunas)
+        # Linha 3 da folha: GIGIL em pé, vista lateral, em cinco poses.
+        y0 = round(2 * altura / linhas)
+        y1 = round(3 * altura / linhas)
+        quadro = imagem.subsurface(pygame.Rect(x0, y0, x1-x0, y1-y0)).copy()
+        caixa = quadro.get_bounding_rect(min_alpha=8)
         if caixa.width <= 0 or caixa.height <= 0:
-            return None
+            continue
         quadro = quadro.subsurface(caixa).copy()
-        escala = min(70 / quadro.get_width(), 58 / quadro.get_height())
-        tamanho = (max(1, round(quadro.get_width() * escala)),
-                   max(1, round(quadro.get_height() * escala)))
-        return pygame.transform.smoothscale(quadro, tamanho)
+        escala = min(56 / quadro.get_width(), 54 / quadro.get_height())
+        quadro = pygame.transform.smoothscale(
+            quadro, (max(1, round(quadro.get_width()*escala)),
+                     max(1, round(quadro.get_height()*escala)))
+        )
+        quadros.append(quadro)
 
-    caminhada = [q for q in (recortar(2, c) for c in range(5)) if q]
-    repouso = recortar(4, 2) or (caminhada[0] if caminhada else None)
-    if not caminhada or repouso is None:
-        print("[aviso] Não consegui recortar os sprites de GIGIL.")
+    if not quadros:
+        print("[aviso] Não consegui recortar os quadros laterais de GIGIL.")
         return None
-
-    direita = caminhada
-    esquerda = [pygame.transform.flip(q, True, False) for q in caminhada]
-    parado_dir = repouso
-    parado_esq = pygame.transform.flip(repouso, True, False)
+    # Pose central mais estável para ficar parada; todos os quadros usam
+    # a mesma âncora (centro inferior), evitando a cabeça saltar de posição.
+    parado = quadros[len(quadros)//2]
     return {
-        "quadros": {"direita": direita, "esquerda": esquerda,
-                    "baixo": direita, "cima": esquerda},
-        "parado": {"direita": parado_dir, "esquerda": parado_esq,
-                   "baixo": parado_dir, "cima": parado_esq},
-        "ancora": (repouso.get_width() // 2, repouso.get_height()),
+        "quadros": {
+            "direita": quadros,
+            "esquerda": [pygame.transform.flip(q, True, False) for q in quadros],
+            "baixo": quadros,
+            "cima": quadros,
+        },
+        "parado": {
+            "direita": parado,
+            "esquerda": pygame.transform.flip(parado, True, False),
+            "baixo": parado,
+            "cima": parado,
+        },
+        "ancora": (parado.get_width() // 2, parado.get_height()),
     }
 
 
@@ -558,7 +668,13 @@ else:
 if _img_bateria is None:
     bateria_img = desenho_bateria_substituto()
 else:
-    bateria_img = ajustar_imagem(_img_bateria, 36, 36)
+    # O PNG original é indexado e tem margens transparentes enormes.
+    # Converte para RGBA, recorta pelo alpha e só então cria o ícone.
+    bateria_rgba = _img_bateria.copy().convert_alpha()
+    caixa_bateria = bateria_rgba.get_bounding_rect(min_alpha=8)
+    if caixa_bateria.width and caixa_bateria.height:
+        bateria_rgba = bateria_rgba.subsurface(caixa_bateria).copy()
+    bateria_img = ajustar_imagem(bateria_rgba, 42, 48)
 
 bateria_icone = ajustar_imagem(bateria_img, 22, 22)
 bateria_icone_apagada = bateria_icone.copy()
@@ -599,8 +715,8 @@ tempo_jogo = 0         # frames de jogo de verdade (cronômetro)
 fase_atual = 1
 venceu = False         # True quando o jogo inteiro foi concluído
 
-velocidade_jogador = 4.8
-velocidade_gigil = 3.6
+velocidade_jogador = 10
+velocidade_gigil = 10
 
 # ---- mensagens e efeitos ----
 mensagem = ""
@@ -1446,6 +1562,14 @@ TEMAS = {
         "semente": 22, "nome": "SALA DE SERVIDORES"},
     3: {"piso": (72, 78, 94), "parede": (52, 56, 74), "luz": LARANJA,
         "semente": 33, "nome": "NÚCLEO CENTRAL"},
+    4: {"piso": (83, 76, 105), "parede": (48, 42, 70), "luz": ROXO,
+        "semente": 44, "nome": "ARQUIVO DE EVIDÊNCIAS"},
+    5: {"piso": (83, 91, 96), "parede": (43, 59, 66), "luz": CIANO,
+        "semente": 55, "nome": "CORREDOR DE CONTENÇÃO"},
+    6: {"piso": (62, 91, 88), "parede": (34, 63, 60), "luz": VERDE,
+        "semente": 66, "nome": "CÂMARA DE SINCRONIA"},
+    7: {"piso": (105, 72, 62), "parede": (73, 42, 40), "luz": AMARELO,
+        "semente": 77, "nome": "FUGA FINAL"},
 }
 
 # altura = quanto o objeto "sobe" no desenho (visual 3/4)
@@ -1659,6 +1783,21 @@ def desenhar_piso(alvo, tema):
             w = min(lado, arena.right - tx)
             h = min(lado, arena.bottom - ty)
             pygame.draw.rect(alvo, cor, (tx, ty, w, h))
+            # Pisos próprios para os setores 4 a 7, com padrões distintos.
+            if fase_atual >= 4:
+                if fase_atual == 4:  # placas do arquivo
+                    pygame.draw.rect(alvo, tom(cor, 1.22), (tx+5, ty+5, max(1,w-10), max(1,h-10)), 1)
+                    pygame.draw.circle(alvo, tom(cor, 0.72), (tx+w//2, ty+h//2), 3, 1)
+                elif fase_atual == 5:  # corredor industrial
+                    pygame.draw.line(alvo, tom(cor, 1.28), (tx+5, ty+h-5), (tx+w-5, ty+5), 2)
+                    pygame.draw.line(alvo, tom(cor, 0.68), (tx+12, ty+h-5), (tx+w-5, ty+12), 1)
+                elif fase_atual == 6:  # câmara de sincronização
+                    pygame.draw.rect(alvo, tom(cor, 1.2), (tx+7, ty+7, max(1,w-14), max(1,h-14)), 2)
+                    pygame.draw.circle(alvo, tom(cor, 0.7), (tx+w//2, ty+h//2), 5, 1)
+                else:  # fuga final: placas reforçadas
+                    pygame.draw.line(alvo, tom(cor, 1.3), (tx+4, ty+4), (tx+w-4, ty+4), 2)
+                    pygame.draw.circle(alvo, tom(cor, 0.62), (tx+7, ty+h//2), 2)
+                    pygame.draw.circle(alvo, tom(cor, 0.62), (tx+w-7, ty+h//2), 2)
             pygame.draw.line(alvo, tom(cor, 1.16), (tx, ty), (tx + w - 1, ty))
             pygame.draw.line(alvo, tom(cor, 1.16), (tx, ty), (tx, ty + h - 1))
             pygame.draw.line(alvo, tom(cor, 0.72), (tx, ty + h - 1), (tx + w - 1, ty + h - 1))
@@ -1838,7 +1977,7 @@ TITULOS_HUD = {
 REGISTROS = {
     "r1": ("REGISTRO 01 - CELA 03",
            "Laboratório Nexus, dia 112.\n"
-           "A mascote GIGIL foi trancada na Cela 03 depois que o seu faro "
+           "A mascote da escola, GIGIL, foi trancada na Cela 03 depois que seu faro "
            "tecnológico descobriu o cofre secreto da diretoria. A tranca só "
            "abre com a energia de três baterias reserva espalhadas pelo "
            "laboratório. Quem as encontrar poderá libertá-la."),
@@ -2172,8 +2311,8 @@ def iniciar_fase3():
 
     # lasers temporizados: ligam e desligam em ciclos
     lasers = [
-        {"rect": pygame.Rect(1340, 700, 20, 80), "ciclo": 240, "ligado": 100, "inicio": 60},
-        {"rect": pygame.Rect(616, 560, 318, 14), "ciclo": 210, "ligado": 80, "inicio": 0},
+        {"rect": pygame.Rect(1340, 700, 20, 80), "manual": True, "ativo": True},
+        {"rect": pygame.Rect(616, 560, 318, 14), "manual": True, "ativo": True},
     ]
 
     portao_rect = pygame.Rect(710, 104, 120, 44)
@@ -2197,7 +2336,7 @@ def iniciar_fase3():
     colocar_personagens(590, 440, 640, 440)
     gigil_estado = "seguindo"
     gigil_segue = True
-    avisar("Reúna os 3 núcleos de energia e desligue o sistema de segurança.")
+    avisar("Fase 3: reúna os 3 núcleos; os lasers ficam ativos até o interruptor correto.")
 
     montar_cenario()
     atualizar_grade_se_preciso()
@@ -2241,8 +2380,8 @@ def decorar_chao_da_fase(alvo, tema):
             r = terminal["rect"]
             pygame.draw.rect(alvo, (50, 46, 90), (r.x - 8, r.bottom, r.w + 16, 46), border_radius=6)
             pygame.draw.rect(alvo, (90, 84, 150), (r.x - 8, r.bottom, r.w + 16, 46), 1, border_radius=6)
-    else:
-        # emblema no chão da sala central
+    elif fase_atual == 3:
+        # Círculo central, alas e setores existem somente na fase 3.
         centro = (770, 340)
         for raio, largura in ((150, 3), (120, 1), (84, 2)):
             pygame.draw.circle(alvo, (92, 98, 118), centro, raio, largura)
@@ -2445,8 +2584,12 @@ def concluir_painel(painel):
 
 
 def usar_interruptor():
-    global interruptor_ativo
+    global interruptor_ativo, grade_assinatura
     interruptor_ativo = True
+    # Na fase 3 os lasers começam ligados e só o interruptor correto os desativa.
+    for laser in lasers:
+        laser["ativo"] = False
+    grade_assinatura = None
     abrir_porta(porta_leste)
     tocar("terminal")
     mostrar_banner("PORTA LESTE DESTRAVADA!", VERDE, 180)
@@ -2677,7 +2820,7 @@ def objetivo_atual():
             return ("A cela está abrindo...", porta_cela["rect"].center)
         if not gigil_segue:
             return ("Entre na cela e resgate a GIGIL", gigil.center)
-        return ("Leve a GIGIL até a saída", saida.center)
+        return ("Leve a GIGIL até a saída deste setor", saida.center)
 
     if fase_atual == 2:
         if progresso_terminal < 3:
@@ -2688,7 +2831,7 @@ def objetivo_atual():
                         painel["entrada"])
             return (f"Ative os terminais: 2, 1 e 3 ({progresso_terminal}/3)",
                     terminais[proximo]["rect"].center)
-        return ("Leve a GIGIL até a saída", saida.center)
+        return ("Leve a GIGIL até a saída deste setor", saida.center)
 
     pendentes = [n["ala"] for n in nucleos]
     painel = painel_gigil_da_fase()
@@ -2825,11 +2968,12 @@ def atualizar_gigil():
 
 
 def desenhar_personagens(alvo):
-    # Desenha a GIGIL primeiro, para que o jogador possa aparecer à frente dela.
-    img_g = gigil_img_direita if gigil_olhando >= 0 else gigil_img_esquerda
-    r_g = img_g.get_rect(midbottom=(gigil.centerx, gigil.bottom + 2))
+    # Usa o spritesheet animado e acompanha a direção real do movimento.
+    img_g, ax_g, ay_g = imagem_da_gigil()
+    movendo_g = math.hypot(gigil_vel[0], gigil_vel[1]) > 0.6
+    salto_g = abs(math.sin(gigil_anim * 1.3)) * 2 if movendo_g else 0
     desenhar_sombra(alvo, gigil.centerx, gigil.bottom, 30, 8)
-    alvo.blit(img_g, r_g)
+    alvo.blit(img_g, (gigil.centerx-ax_g, int(gigil.bottom+2-salto_g-ay_g)))
     desenhar_sombra(alvo, jogador.centerx, jogador.bottom, 28, 8)
     if sprites_jogador is not None:
         direcao = jogador_dir if jogador_dir in sprites_jogador["quadros"] else "baixo"
@@ -2927,8 +3071,15 @@ def desenhar_hud():
         progresso = f"BATERIAS {baterias_coletadas}/3"
     elif fase_atual == 2:
         progresso = f"TERMINAIS {progresso_terminal}/3"
-    else:
+    elif fase_atual == 3:
         progresso = f"NÚCLEOS {nucleos_coletados}/3  INSTALADOS {nucleos_instalados}/3"
+    elif fase_atual >= 4 and fase_extra_estado is not None:
+        if fase_extra_estado["acao"] == "coletar":
+            progresso = f"DADOS {len(fase_extra_estado['itens_coletados'])}/3"
+        else:
+            progresso = f"BOTÕES {sum(b['pressionado'] for b in fase_extra_estado['botoes'])}/{len(fase_extra_estado['botoes'])}"
+    else:
+        progresso = "OBJETIVO ESPECIAL"
     desenhar_texto(progresso, LARGURA - 14, 6, AMARELO, fonte_pequena, alvo=jogo)
     objetivo, _ = objetivo_atual()
     pygame.draw.rect(jogo, (12, 17, 29), (0, BARRA_BASE, LARGURA, ALTURA - BARRA_BASE))
@@ -2960,10 +3111,10 @@ def atualizar_jogo():
     atualizar_efeitos()
 
     teclas = pygame.key.get_pressed()
-    dx = (int(teclas[pygame.K_RIGHT] or teclas[pygame.K_d])
-          - int(teclas[pygame.K_LEFT] or teclas[pygame.K_a]))
-    dy = (int(teclas[pygame.K_DOWN] or teclas[pygame.K_s])
-          - int(teclas[pygame.K_UP] or teclas[pygame.K_w]))
+    dx = (int(teclas[pygame.K_RIGHT] or teclas[pygame.K_d] or touch_direcoes["direita"])
+          - int(teclas[pygame.K_LEFT] or teclas[pygame.K_a] or touch_direcoes["esquerda"]))
+    dy = (int(teclas[pygame.K_DOWN] or teclas[pygame.K_s] or touch_direcoes["baixo"])
+          - int(teclas[pygame.K_UP] or teclas[pygame.K_w] or touch_direcoes["cima"]))
     jogador_movendo = bool(dx or dy)
     if dx and dy:
         dx *= 0.7071
@@ -3012,7 +3163,7 @@ def desenhar_menu(titulo, linhas, dica="ENTER para continuar"):
 
 def executar():
     global rodando, estado, tempo, tela, jogo, tela_cheia, tamanho_janela
-    global fase_atual, final_t, jogador_pos, gigil_pos, audio_ligado
+    global fase_atual, final_t, jogador_pos, gigil_pos, audio_ligado, cutscene_tempo, venceu
     iniciar_audio()
     try:
         iniciar_musica()
@@ -3021,9 +3172,32 @@ def executar():
     while rodando:
         dt = relogio.tick(FPS)
         tempo += 1
+        if estado in ("cutscene_intro", "cutscene_outro"):
+            cutscene_tempo += 1
+            if cutscene_tempo >= 600:
+                avancar_cutscene()
         for evento in pygame.event.get():
             if evento.type == pygame.QUIT:
                 rodando = False
+            elif evento.type == pygame.FINGERDOWN:
+                atualizar_controle_touch(evento.type, ("finger", evento.finger_id),
+                                         posicao_interna_toque((evento.x, evento.y)))
+            elif evento.type == pygame.FINGERMOTION:
+                atualizar_controle_touch(evento.type, ("finger", evento.finger_id),
+                                         posicao_interna_toque((evento.x, evento.y)))
+            elif evento.type == pygame.FINGERUP:
+                atualizar_controle_touch(evento.type, ("finger", evento.finger_id),
+                                         (-100, -100))
+            elif evento.type == pygame.MOUSEBUTTONDOWN and evento.button == 1:
+                largura, altura = tela.get_size()
+                atualizar_controle_touch(evento.type, "mouse",
+                                         posicao_interna_toque((evento.pos[0]/largura, evento.pos[1]/altura)))
+            elif evento.type == pygame.MOUSEMOTION and pygame.mouse.get_pressed()[0]:
+                largura, altura = tela.get_size()
+                atualizar_controle_touch(evento.type, "mouse",
+                                         posicao_interna_toque((evento.pos[0]/largura, evento.pos[1]/altura)))
+            elif evento.type == pygame.MOUSEBUTTONUP and evento.button == 1:
+                atualizar_controle_touch(evento.type, "mouse", (-100, -100))
             elif evento.type == pygame.VIDEORESIZE and not tela_cheia:
                 tamanho_janela = evento.size
                 tela = pygame.display.set_mode(tamanho_janela, pygame.RESIZABLE)
@@ -3035,9 +3209,10 @@ def executar():
                     alternar_audio()
                 elif estado == "menu":
                     if evento.key in (pygame.K_RETURN, pygame.K_SPACE):
-                        fase_atual = 1
-                        iniciar_fase(1)
-                        estado = "jogando"
+                        iniciar_cutscene("intro")
+                elif estado in ("cutscene_intro", "cutscene_outro"):
+                    if evento.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_e):
+                        avancar_cutscene()
                 elif estado == "instrucoes":
                     if evento.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_SPACE):
                         estado = instrucoes_origem
@@ -3059,9 +3234,7 @@ def executar():
                 elif estado == "final":
                     if evento.key in (pygame.K_r, pygame.K_RETURN, pygame.K_SPACE):
                         venceu = False
-                        fase_atual = 1
-                        iniciar_fase(1)
-                        estado = "jogando"
+                        iniciar_cutscene("intro")
                     elif evento.key == pygame.K_ESCAPE:
                         rodando = False
 
@@ -3083,6 +3256,8 @@ def executar():
             area = pygame.Rect(int(camera_x), int(camera_y), LARGURA, ALTURA)
             jogo.blit(mundo, (0, 0), area)
             desenhar_hud()
+            if estado == "jogando":
+                desenhar_controles_touch(jogo)
             if estado == "pausa":
                 desenhar_painel(jogo, pygame.Rect(210, 210, 480, 150), alpha=235)
                 desenhar_texto("JOGO PAUSADO", LARGURA//2, 235, AMARELO, fonte_titulo, alvo=jogo, centro=True)
@@ -3097,21 +3272,30 @@ def executar():
                     desenhar_texto(linha, 140, yy, BRANCO, fonte, alvo=jogo)
                     yy += 32
                 desenhar_texto("E / ENTER / ESC para fechar", LARGURA//2, 440, CIANO, fonte_pequena, alvo=jogo, centro=True)
+        elif estado in ("cutscene_intro", "cutscene_outro"):
+            desenhar_cutscene()
         elif estado == "menu":
             desenhar_menu("SALVE A MASCOTE GIGIL",
                           ["Uma aventura no Laboratório Nexus",
                            "WASD / Setas: mover   |   E: interagir",
-                           "Resgate a GIGIL e atravesse as três fases." ])
+                           "No celular: use os botões virtuais na tela.",
+                           "Ajude a mascote da escola, GIGIL, e atravesse sete fases desafiadoras." ])
         elif estado == "transicao":
             desenhar_menu("FASE " + str(transicao["destino"]),
                           [INFO_FASES[transicao["destino"]]["nome"],
                            INFO_FASES[transicao["destino"]]["dica"]],
                           "Preparando laboratório...")
+            png_fase = carregar_png_cena("fase", fase=transicao["destino"])
+            if png_fase is not None:
+                desenhar_imagem_cena(jogo, png_fase)
+                desenhar_painel(jogo, pygame.Rect(72, 430, 756, 112), alpha=220)
+                desenhar_texto("FASE " + str(transicao["destino"]) + " - " +
+                               INFO_FASES[transicao["destino"]]["nome"],
+                               LARGURA//2, 450, AMARELO, fonte_barra, alvo=jogo, centro=True)
+                desenhar_texto(INFO_FASES[transicao["destino"]]["dica"],
+                               LARGURA//2, 490, BRANCO, fonte_pequena, alvo=jogo, centro=True)
         elif estado == "final":
-            desenhar_menu("VOCÊ CONSEGUIU!",
-                          ["A GIGIL está livre!",
-                           "O Laboratório Nexus foi deixado para trás.",
-                           "R: jogar novamente   |   ESC: sair"])
+            desenhar_tela_final(jogo)
         # Copia a superfície interna para a janela visível. Sem isto,
         # o Pygame atualiza a janela, mas ela permanece preta.
         largura_tela, altura_tela = tela.get_size()
@@ -3757,12 +3941,17 @@ def desenhar_jogador(alvo):
 
 
 def imagem_da_gigil():
-    """(imagem, âncora_x, âncora_y) da GIGIL (spritesheet ou foto)."""
+    """Anima somente os quadros laterais em pé, sem trocar para costas/deitada."""
     if sprites_gigil is not None:
-        quadros = sprites_gigil["quadros"].get(gigil_dir) or sprites_gigil["quadros"]["baixo"]
+        lado = "direita" if jogador.centerx >= gigil.centerx else "esquerda"
         movendo = math.hypot(gigil_vel[0], gigil_vel[1]) > 0.6
-        imagem = quadros[int(gigil_anim) % len(quadros)] if movendo else quadros[0]
-        return imagem, sprites_gigil["ancora"][0], sprites_gigil["ancora"][1]
+        if movendo:
+            quadros = sprites_gigil["quadros"][lado]
+            imagem = quadros[int(gigil_anim * 1.25) % len(quadros)]
+        else:
+            imagem = sprites_gigil["parado"][lado]
+        ax, ay = sprites_gigil["ancora"]
+        return imagem, ax, ay
     imagem = gigil_img_direita if gigil_olhando >= 0 else gigil_img_esquerda
     return imagem, imagem.get_width() // 2, imagem.get_height()
 
@@ -4228,6 +4417,704 @@ def porta_por_id(ident):
         if porta.get("id") == ident:
             return porta
     return None
+
+
+
+# =====================================================================
+# EXPANSÃO DA CAMPANHA: 7 FASES + CUTSCENES
+# As fases 1, 2 e 3 originais são preservadas. A quarta fase incompleta
+# do arquivo recebido foi substituída por uma versão funcional e ligada
+# ao fluxo principal. As fases 5, 6 e 7 são novas.
+# =====================================================================
+
+FASES_TOTAIS = 7
+fase_extra_estado = None
+cutscene_pagina = 0
+cutscene_tempo = 0
+cutscene_tipo = "intro"
+
+TEMAS.update({
+    4: {"piso": (83, 76, 105), "parede": (48, 42, 70), "luz": ROXO,
+        "semente": 144, "nome": "ARQUIVO DE EVIDÊNCIAS"},
+    5: {"piso": (83, 91, 96), "parede": (43, 59, 66), "luz": CIANO,
+        "semente": 155, "nome": "CORREDOR DE CONTENÇÃO"},
+    6: {"piso": (62, 91, 88), "parede": (34, 63, 60), "luz": VERDE,
+        "semente": 166, "nome": "CÂMARA DE SINCRONIA"},
+    7: {"piso": (105, 72, 62), "parede": (73, 42, 40), "luz": AMARELO,
+        "semente": 177, "nome": "FUGA FINAL"},
+})
+
+INFO_FASES.update({
+    4: {"titulo": "FASE 4", "nome": "ARQUIVO DE EVIDÊNCIAS",
+        "dica": "Recupere os três arquivos de dados e desative o laser no painel."},
+    5: {"titulo": "FASE 5", "nome": "CORREDOR DE CONTENÇÃO",
+        "dica": "Encontre e pressione os três botões para desligar as barreiras de laser."},
+    6: {"titulo": "FASE 6", "nome": "CÂMARA DE SINCRONIA",
+        "dica": "Descubra a ordem correta dos três botões. Cuidado: um erro reinicia o desafio."},
+    7: {"titulo": "FASE 7", "nome": "FUGA FINAL",
+        "dica": "Os lasers ficam ativos até que você pressione cada botão de desativação."},
+})
+TITULOS_HUD.update({
+    4: "FASE 4 - ARQUIVO DE EVIDÊNCIAS",
+    5: "FASE 5 - CORREDOR DE CONTENÇÃO",
+    6: "FASE 6 - CÂMARA DE SINCRONIA",
+    7: "FASE 7 - FUGA FINAL",
+})
+
+
+# Cutscenes: texto curto, desenho de cenário e personagens. ENTER/ESPAÇO avança.
+CUTSCENES = {
+    "intro": [
+        ("O LABORATÓRIO NEXUS", "O estudante acorda em um laboratório desconhecido.\nAs portas estão trancadas e os alarmes estão ligados."),
+        ("GIGIL ESTÁ PRESA!", "Ao explorar o local, ele encontra GIGIL, a mascote da escola,\ntrancada em uma cela. Agora ninguém vai ficar para trás."),
+        ("A MISSÃO COMEÇA", "Explore sete fases, resolva os desafios, desative os\nsistemas de segurança e encontre a saída com GIGIL."),
+    ],
+    "outro": [
+        ("A ÚLTIMA PORTA", "O último sistema de segurança foi desligado.\nA saída do Laboratório Nexus finalmente está aberta."),
+        ("DE VOLTA AO AR LIVRE", "Depois de superar todos os setores, o estudante\ne GIGIL conseguem deixar o laboratório para trás."),
+        ("DE VOLTA À ETE", "Em segurança, os dois retornam à ETE.\nA aventura terminou — e GIGIL está livre!"),
+    ],
+}
+
+
+def iniciar_cutscene(tipo):
+    """A introdução foi removida; inicia direto. O final é a tela da ETE."""
+    global estado, cutscene_tipo, cutscene_pagina, cutscene_tempo, tempo_jogo, fase_atual
+    if tipo == "intro":
+        tempo_jogo = 0
+        fase_atual = 1
+        iniciar_fase1()
+        estado = "jogando"
+        return
+    cutscene_tipo = "outro"
+    cutscene_pagina = 0
+    cutscene_tempo = 0
+    estado = "final"
+
+
+def avancar_cutscene():
+    global cutscene_pagina, cutscene_tempo, estado, fase_atual, final_t
+    paginas = CUTSCENES.get(cutscene_tipo, [])
+    cutscene_pagina += 1
+    cutscene_tempo = 0
+    if cutscene_pagina < len(paginas):
+        return
+    if cutscene_tipo == "intro":
+        fase_atual = 1
+        iniciar_fase1()
+        estado = "jogando"
+    else:
+        estado = "final"
+        final_t = 0
+
+
+_cache_png_cenas = {}
+
+
+def carregar_png_cena(tipo, pagina=1, fase=None):
+    """Procura PNGs opcionais de cutscene e mantém o resultado em cache."""
+    chave = ("fase", fase) if fase is not None else (tipo, pagina)
+    if chave in _cache_png_cenas:
+        return _cache_png_cenas[chave]
+    nomes = []
+    pasta = os.path.join(PASTA_ASSETS, "cutscenes")
+    if fase is not None:
+        nomes += [f"fase_{fase}.png", f"fase{fase}.png",
+                  f"cutscene_fase_{fase}.png"]
+    else:
+        nomes += [f"{tipo}_{pagina}.png", f"cena_{tipo}_{pagina}.png",
+                  f"cutscene_{tipo}_{pagina}.png"]
+    caminhos = [os.path.join(pasta, n) for n in nomes]
+    caminhos += [os.path.join(PASTA_ASSETS, n) for n in nomes]
+    for caminho in caminhos:
+        if os.path.isfile(caminho):
+            try:
+                imagem = pygame.image.load(caminho).convert_alpha()
+                _cache_png_cenas[chave] = imagem
+                return imagem
+            except (pygame.error, OSError):
+                pass
+    _cache_png_cenas[chave] = None
+    return None
+
+
+def desenhar_imagem_cena(alvo, imagem):
+    """Encaixa uma arte PNG na tela sem distorcer a proporção."""
+    if imagem is None:
+        return
+    iw, ih = imagem.get_size()
+    escala = min(LARGURA / iw, ALTURA / ih)
+    tamanho = (max(1, int(iw * escala)), max(1, int(ih * escala)))
+    pronta = pygame.transform.smoothscale(imagem, tamanho)
+    alvo.blit(pronta, pronta.get_rect(center=(LARGURA // 2, ALTURA // 2)))
+
+
+def desenhar_cutscene():
+    jogo.fill((8, 13, 26))
+    # A abertura usa os arquivos 2, 3 e 4; o encerramento usa 1, 2 e 3.
+    numero_arquivo = cutscene_pagina + (2 if cutscene_tipo == "intro" else 1)
+    png_cena = carregar_png_cena(cutscene_tipo, numero_arquivo)
+    if png_cena is not None:
+        desenhar_imagem_cena(jogo, png_cena)
+    # Fundo em perspectiva: luzes do corredor do laboratório ou o pátio da ETE.
+    if cutscene_tipo == "intro" and png_cena is None:
+        pygame.draw.rect(jogo, (18, 28, 48), (0, 0, LARGURA, ALTURA))
+        for x in range(-100, LARGURA + 120, 150):
+            pygame.draw.rect(jogo, (30, 48, 72), (x, 80, 92, 420), 2)
+            pygame.draw.line(jogo, (45, 110, 150), (x + 10, 80), (x + 82, 80), 3)
+        pygame.draw.rect(jogo, (24, 34, 52), (0, 450, LARGURA, 150))
+        pygame.draw.line(jogo, (60, 90, 122), (0, 450), (LARGURA, 450), 3)
+        # Silhueta do protagonista e a cela da mascote.
+        pygame.draw.rect(jogo, (70, 90, 120), (180, 340, 42, 90), border_radius=8)
+        pygame.draw.circle(jogo, (190, 170, 145), (201, 322), 23)
+        pygame.draw.rect(jogo, (105, 120, 150), (620, 300, 170, 150), 4)
+        for x in range(636, 790, 26):
+            pygame.draw.line(jogo, (115, 150, 180), (x, 304), (x, 446), 3)
+        # Pequena representação da GIGIL, sem depender de assets adicionais.
+        pygame.draw.ellipse(jogo, (188, 151, 120), (682, 370, 82, 42))
+        pygame.draw.circle(jogo, (188, 151, 120), (750, 366), 25)
+        pygame.draw.ellipse(jogo, (105, 74, 58), (735, 342, 13, 28))
+        pygame.draw.circle(jogo, (25, 24, 28), (758, 362), 3)
+    elif cutscene_tipo != "intro" and png_cena is None:
+        # Cena final baseada na fachada real da ETE enviada pela equipe.
+        # A imagem fica em assets/ete_final.png e é carregada uma única vez.
+        global _imagem_cena_ete
+        if "_imagem_cena_ete" not in globals():
+            caminho_ete = os.path.join(PASTA_ASSETS, "ete_final.png")
+            try:
+                _imagem_cena_ete = pygame.image.load(caminho_ete).convert()
+            except (pygame.error, OSError):
+                _imagem_cena_ete = None
+        if _imagem_cena_ete is not None:
+            iw, ih = _imagem_cena_ete.get_size()
+            escala = max(LARGURA / iw, ALTURA / ih)
+            tamanho = (int(iw * escala), int(ih * escala))
+            fundo_ete = pygame.transform.smoothscale(_imagem_cena_ete, tamanho)
+            recorte = fundo_ete.get_rect(center=(LARGURA // 2, ALTURA // 2))
+            jogo.blit(fundo_ete, recorte)
+        else:
+            # Alternativa caso o arquivo de cenário seja movido ou removido.
+            jogo.fill((55, 105, 155))
+            pygame.draw.rect(jogo, (95, 105, 112), (110, 220, 680, 180))
+            pygame.draw.rect(jogo, (25, 37, 56), (390, 285, 120, 115))
+        # Faixa inferior discreta para destacar a chegada em segurança.
+        faixa = pygame.Surface((LARGURA, 82), pygame.SRCALPHA)
+        faixa.fill((8, 15, 25, 115))
+        jogo.blit(faixa, (0, ALTURA - 82))
+    titulo, texto = CUTSCENES[cutscene_tipo][cutscene_pagina]
+    desenhar_painel(jogo, pygame.Rect(72, 48, 756, 170), alpha=235)
+    desenhar_texto(titulo, LARGURA // 2, 72, AMARELO if cutscene_tipo == "intro" else CIANO,
+                   fonte_titulo, alvo=jogo, centro=True)
+    yy = 130
+    for linha in texto.split("\n"):
+        desenhar_texto(linha, LARGURA // 2, yy, BRANCO, fonte, alvo=jogo, centro=True)
+        yy += 34
+    pagina_total = len(CUTSCENES[cutscene_tipo])
+    desenhar_texto(f"CENA {cutscene_pagina + 1}/{pagina_total}", 24, 560,
+                   CINZA_CLARO, fonte_mini, alvo=jogo)
+    desenhar_texto("ENTER / ESPAÇO para continuar  |  avanço automático em 10 segundos",
+                   LARGURA // 2, 558, AMARELO, fonte_pequena, alvo=jogo, centro=True)
+
+
+def desenhar_tela_final(alvo):
+    """Mostra a fachada da ETE e os créditos definidos no início do arquivo."""
+    global _imagem_cena_ete
+    if "_imagem_cena_ete" not in globals():
+        caminho_ete = os.path.join(PASTA_ASSETS, "ete_final.png")
+        try:
+            _imagem_cena_ete = pygame.image.load(caminho_ete).convert()
+        except (pygame.error, OSError):
+            _imagem_cena_ete = None
+    if _imagem_cena_ete is not None:
+        iw, ih = _imagem_cena_ete.get_size()
+        escala = max(LARGURA / iw, ALTURA / ih)
+        fundo = pygame.transform.smoothscale(_imagem_cena_ete,
+                    (int(iw * escala), int(ih * escala)))
+        alvo.blit(fundo, fundo.get_rect(center=(LARGURA//2, ALTURA//2)))
+    else:
+        alvo.fill((35, 65, 90))
+    camada = pygame.Surface((LARGURA, ALTURA), pygame.SRCALPHA)
+    camada.fill((5, 10, 20, 155))
+    alvo.blit(camada, (0, 0))
+    desenhar_painel(alvo, pygame.Rect(105, 35, 690, 525), alpha=225)
+    desenhar_texto("MISSÃO CONCLUÍDA!", LARGURA//2, 55, AMARELO,
+                   fonte_titulo, alvo=alvo, centro=True)
+    desenhar_texto("A mascote da escola está em segurança. Obrigado por jogar!",
+                   LARGURA//2, 100, BRANCO, fonte_pequena, alvo=alvo, centro=True)
+    yy = 145
+    for linha, tipo in CREDITOS:
+        if not linha:
+            yy += 9
+            continue
+        if tipo == "titulo":
+            cor, fonte_usada = AMARELO, fonte_barra
+        elif tipo == "subtitulo":
+            cor, fonte_usada = CIANO, fonte_pequena
+        else:
+            cor, fonte_usada = BRANCO, fonte_pequena
+        desenhar_texto(linha, LARGURA//2, yy, cor, fonte_usada,
+                       alvo=alvo, centro=True)
+        yy += 27 if tipo in ("titulo", "subtitulo") else 23
+    desenhar_texto("ENTER / R: jogar novamente   |   ESC: sair",
+                   LARGURA//2, 530, AMARELO, fonte_mini, alvo=alvo, centro=True)
+
+
+# Lasers normais das primeiras fases mantêm seus ciclos. Lasers manuais
+# das fases 4 a 7 não piscam nem desaparecem sozinhos.
+_laser_ligado_original = laser_ligado
+_laser_avisando_original = laser_avisando
+
+def laser_ligado(laser):
+    if laser.get("manual", False):
+        return bool(laser.get("ativo", True))
+    return _laser_ligado_original(laser)
+
+
+def laser_avisando(laser):
+    if laser.get("manual", False):
+        return False
+    return _laser_avisando_original(laser)
+
+
+def _criar_fase_extra(numero, acao, titulo, dica, obstaculos_fase,
+                       itens, botoes, lasers_fase, sequencia=None):
+    global fase_extra_estado, lasers, saida, portao_rect, portao_aberto
+    global portao_prog, seguranca_ativa, gigil_estado, gigil_segue
+    global ponto_retorno, checkpoints
+    preparar_nivel_comum(numero, 1840, 600, (20, 104, 1800, 432))
+    fase_extra_estado = {
+        "acao": acao,
+        "titulo": titulo,
+        "dica": dica,
+        "itens": [pygame.Rect(r) for r in itens],
+        "itens_coletados": [],
+        "botoes": [],
+        "sequencia": list(sequencia or []),
+        "progresso": 0,
+        "concluida": False,
+    }
+    for ret, tipo in obstaculos_fase:
+        criar_bloco(ret, tipo)
+    lasers = []
+    for ret in lasers_fase:
+        lasers.append({"rect": pygame.Rect(ret), "manual": True, "ativo": True})
+    for i, spec in enumerate(botoes):
+        ret, label, indice_laser = spec
+        info = {"rect": pygame.Rect(ret), "label": label,
+                "laser": indice_laser, "pressionado": False}
+        fase_extra_estado["botoes"].append(info)
+        interativos.append({"tipo": "extra_button", "rect": pygame.Rect(ret),
+                            "indice_extra": i})
+    portao_rect = pygame.Rect(1690, 104, 100, 52)
+    saida = pygame.Rect(1695, 142, 92, 72)
+    portao_aberto = False
+    portao_prog = 0.0
+    saida_aberta = False
+    seguranca_ativa = True
+    ponto_retorno = (75, 500)
+    checkpoints = [
+        (pygame.Rect(20, 104, 520, 432), (75, 500)),
+        (pygame.Rect(520, 104, 560, 432), (650, 500)),
+        (pygame.Rect(1080, 104, 740, 432), (1150, 500)),
+    ]
+    colocar_personagens(75, 500, 125, 500)
+    gigil_estado = "seguindo"
+    gigil_segue = True
+    avisar(dica)
+    montar_cenario()
+    atualizar_grade_se_preciso()
+    atualizar_camera(True)
+
+
+def iniciar_fase4():
+    """Fase 4: recuperar dados e desligar o primeiro bloqueio manual."""
+    obstaculos_fase = [
+        ((270, 150, 62, 250), "servidor"),
+        ((550, 270, 72, 220), "maquina"),
+        ((850, 130, 72, 230), "servidor"),
+        ((1110, 280, 90, 210), "maquina"),
+    ]
+    _criar_fase_extra(
+        4, "coletar", "ARQUIVO DE EVIDÊNCIAS",
+        "Recupere os três arquivos de dados. Depois, pressione o painel para desligar o laser.",
+        obstaculos_fase,
+        [(390, 145, 28, 28), (730, 465, 28, 28), (1010, 150, 28, 28)],
+        [((1370, 150, 58, 38), "PAINEL", 0)],
+        [(1500, 104, 16, 432)],
+    )
+
+
+def iniciar_fase5():
+    """Fase 5: três barreiras independentes, cada uma com seu botão."""
+    obstaculos_fase = [
+        ((300, 104, 40, 310), "parede"),
+        ((700, 230, 46, 306), "servidor"),
+        ((1120, 104, 46, 300), "maquina"),
+    ]
+    _criar_fase_extra(
+        5, "botoes", "CORREDOR DE CONTENÇÃO",
+        "Cada botão desativa uma barreira. Pressione os três para liberar a saída.",
+        obstaculos_fase, [],
+        [((375, 455, 58, 38), "BOTÃO 1", 0),
+         ((850, 145, 58, 38), "BOTÃO 2", 1),
+         ((1270, 455, 58, 38), "BOTÃO 3", 2)],
+        [(470, 104, 14, 432), (930, 104, 14, 432), (1450, 104, 14, 432)],
+    )
+
+
+def iniciar_fase6():
+    """Fase 6: sequência aleatória de segurança, descoberta pelo jogador."""
+    obstaculos_fase = [
+        ((370, 104, 46, 270), "servidor"),
+        ((650, 290, 58, 246), "maquina"),
+        ((980, 104, 58, 270), "servidor"),
+        ((1280, 290, 58, 246), "maquina"),
+    ]
+    ordem_aleatoria = [0, 1, 2]
+    random.shuffle(ordem_aleatoria)
+    _criar_fase_extra(
+        6, "sequencia", "CÂMARA DE SINCRONIA",
+        "Descubra a sequência dos três botões. Um erro reinicia todos os botões e reativa os lasers.",
+        obstaculos_fase, [],
+        [((300, 455, 62, 38), "BOTÃO 1", 0),
+         ((850, 455, 62, 38), "BOTÃO 2", 1),
+         ((1450, 150, 62, 38), "BOTÃO 3", 2)],
+        [(520, 250, 250, 14), (880, 170, 260, 14), (1190, 350, 260, 14)],
+        sequencia=ordem_aleatoria,
+    )
+
+
+def iniciar_fase7():
+    """Fuga final: lasers permanecem ligados até o botão correspondente."""
+    obstaculos_fase = [
+        ((310, 104, 42, 290), "parede"),
+        ((760, 260, 52, 276), "servidor"),
+        ((1190, 104, 52, 290), "maquina"),
+    ]
+    _criar_fase_extra(
+        7, "fuga", "FUGA FINAL",
+        "Fuga final: os três lasers estão permanentemente ativos. Só os botões de emergência podem desligá-los.",
+        obstaculos_fase, [],
+        [((350, 455, 64, 42), "DESLIGAR 1", 0),
+         ((830, 150, 64, 42), "DESLIGAR 2", 1),
+         ((1270, 455, 64, 42), "DESLIGAR 3", 2)],
+        [(450, 104, 18, 432), (930, 104, 18, 432), (1410, 104, 18, 432)],
+    )
+
+
+def iniciar_fase(numero):
+    if numero == 1:
+        iniciar_fase1()
+    elif numero == 2:
+        iniciar_fase2()
+    elif numero == 3:
+        iniciar_fase3()
+    elif numero == 4:
+        iniciar_fase4()
+    elif numero == 5:
+        iniciar_fase5()
+    elif numero == 6:
+        iniciar_fase6()
+    else:
+        iniciar_fase7()
+
+
+def _abrir_saida_extra():
+    global portao_aberto, saida_aberta
+    if portao_aberto:
+        return
+    portao_aberto = True
+    saida_aberta = True
+    fase_extra_estado["concluida"] = True
+    tocar("saida")
+    tremer(3, 16)
+    mostrar_banner("ROTA LIBERADA!", VERDE, 200)
+    avisar("A saída está aberta! Espere GIGIL e atravesse o portão.")
+    efeito_brilho(saida.centerx, saida.centery, VERDE, 26, 90)
+
+
+def ativar_botao_extra(indice):
+    global grade_assinatura
+    estado_extra = fase_extra_estado
+    botoes = estado_extra["botoes"]
+    if indice < 0 or indice >= len(botoes) or botoes[indice]["pressionado"]:
+        return
+    if estado_extra["acao"] == "coletar" and len(estado_extra["itens_coletados"]) < 3:
+        avisar("O painel precisa dos três arquivos de dados primeiro.")
+        tocar("erro")
+        return
+    if estado_extra["acao"] == "sequencia":
+        esperado = estado_extra["sequencia"][estado_extra["progresso"]]
+        if indice != esperado:
+            for botao in botoes:
+                botao["pressionado"] = False
+            for laser in lasers:
+                laser["ativo"] = True
+            estado_extra["progresso"] = 0
+            grade_assinatura = None
+            tocar("erro")
+            tremer(3, 12)
+            mostrar_banner("SEQUÊNCIA INCORRETA!", VERMELHO, 160)
+            avisar("Ordem errada! Todos os lasers foram reativados. Tente novamente.")
+            return
+        estado_extra["progresso"] += 1
+    botoes[indice]["pressionado"] = True
+    laser_indice = botoes[indice]["laser"]
+    if 0 <= laser_indice < len(lasers):
+        # Este é o único ponto que desliga lasers manuais: a ação do botão.
+        lasers[laser_indice]["ativo"] = False
+        grade_assinatura = None
+    r = botoes[indice]["rect"]
+    efeito_brilho(r.centerx, r.centery, VERDE, 18, 65)
+    criar_texto_flutuante("DESATIVADO", r.centerx, r.y - 28, VERDE)
+    tocar("terminal")
+    mostrar_banner(f"{botoes[indice]['label']} ATIVADO", VERDE, 130)
+    if all(b["pressionado"] for b in botoes):
+        _abrir_saida_extra()
+_interativo_ativo_original = interativo_ativo
+_texto_interacao_original = texto_interacao
+_interagir_original = interagir
+_objetivo_atual_original = objetivo_atual
+
+
+def interativo_ativo(obj):
+    if obj.get("tipo") == "extra_button":
+        if fase_extra_estado is None:
+            return False
+        indice = obj["indice_extra"]
+        botao = fase_extra_estado["botoes"][indice]
+        return not botao["pressionado"]
+    return _interativo_ativo_original(obj)
+
+
+
+def texto_interacao(obj):
+    if obj.get("tipo") == "extra_button":
+        return f"Pressionar {fase_extra_estado['botoes'][obj['indice_extra']]['label']}"
+    return _texto_interacao_original(obj)
+
+
+
+def interagir():
+    obj = interativo_proximo()
+    if obj is not None and obj.get("tipo") == "extra_button":
+        ativar_botao_extra(obj["indice_extra"])
+        return
+    _interagir_original()
+
+
+
+def objetivo_atual():
+    if fase_atual < 4 or fase_extra_estado is None:
+        return _objetivo_atual_original()
+    extra = fase_extra_estado
+    if extra["acao"] == "coletar" and len(extra["itens_coletados"]) < 3:
+        item = min(extra["itens"], key=lambda r: distancia_pontos(jogador.center, r.center))
+        return (f"Recupere os arquivos de dados ({len(extra['itens_coletados'])}/3)", item.center)
+    pendentes = [i for i, b in enumerate(extra["botoes"]) if not b["pressionado"]]
+    if pendentes:
+        if extra["acao"] == "sequencia":
+            return (f"Descubra a sequência ({extra['progresso']}/3)",
+                    extra["botoes"][pendentes[0]]["rect"].center)
+        proximo = min(pendentes, key=lambda i: distancia_pontos(jogador.center,
+                                                                extra["botoes"][i]["rect"].center))
+        return (f"Desative as barreiras ({sum(b['pressionado'] for b in extra['botoes'])}/{len(extra['botoes'])})",
+                extra["botoes"][proximo]["rect"].center)
+    return (f"Setor {fase_atual}/7: leve GIGIL até a saída do setor", saida.center)
+
+
+
+def atualizar_fase_extra():
+    global jogador_pos, jogador_piscar, portao_prog, ponto_retorno
+    extra = fase_extra_estado
+    if extra is None:
+        return
+    # Coleta de arquivos da fase 4.
+    for item in extra["itens"][:]:
+        if jogador.colliderect(item.inflate(16, 16)):
+            extra["itens"].remove(item)
+            extra["itens_coletados"].append(item)
+            efeito_brilho(item.centerx, item.centery, CIANO, 18, 60)
+            criar_texto_flutuante("DADO RECUPERADO", item.centerx, item.y - 22, CIANO)
+            tocar("coleta")
+            avisar(f"Arquivo recuperado: {len(extra['itens_coletados'])}/3.")
+    # Checkpoints para reduzir a repetição depois de um choque.
+    for zona, ponto in checkpoints:
+        if zona.collidepoint(jogador.center):
+            ponto_retorno = ponto
+    # Na fuga final e nas fases de segurança, a barreira só some por botão.
+    if jogador_piscar <= 0:
+        for laser in lasers:
+            if laser_ligado(laser) and jogador.colliderect(laser["rect"]):
+                centro = jogador.center
+                efeito_brilho(centro[0], centro[1], VERMELHO, 20, 60)
+                tocar("laser")
+                tremer(4, 14)
+                jogador.midbottom = ponto_retorno
+                jogador_pos = [float(jogador.x), float(jogador.y)]
+                jogador_piscar = 60
+                avisar("Laser ativo! Você voltou ao último checkpoint.")
+                break
+    if portao_aberto and portao_prog < 1.0:
+        portao_prog = min(1.0, portao_prog + 0.018)
+    if jogador.colliderect(saida):
+        if not portao_aberto:
+            avisar_com_pausa("saida_extra", "A saída está bloqueada. Complete os objetivos e pressione os botões.", 75)
+        elif not gigil_perto_do_jogador():
+            avisar_com_pausa("gigil_extra", "Espere GIGIL chegar até você!", 90)
+        else:
+            concluir_fase()
+
+
+def concluir_fase():
+    if fase_atual < FASES_TOTAIS:
+        iniciar_transicao(fase_atual + 1)
+    else:
+        iniciar_final()
+
+
+def iniciar_final():
+    global venceu, estado, final_t
+    venceu = True
+    final_t = 0
+    estado = "final"
+    tocar("vitoria")
+
+
+def atualizar_jogo():
+    global tempo_jogo, jogador_movendo, jogador_anim, jogador_dir, jogador_piscar
+    tempo_jogo += 1
+    if mensagem_tempo > 0:
+        globals()["mensagem_tempo"] -= 1
+    if banner["tempo"] > 0:
+        banner["tempo"] -= 1
+    if jogador_piscar > 0:
+        jogador_piscar -= 1
+    atualizar_efeitos()
+    teclas = pygame.key.get_pressed()
+    dx = (int(teclas[pygame.K_RIGHT] or teclas[pygame.K_d] or touch_direcoes["direita"])
+          - int(teclas[pygame.K_LEFT] or teclas[pygame.K_a] or touch_direcoes["esquerda"]))
+    dy = (int(teclas[pygame.K_DOWN] or teclas[pygame.K_s] or touch_direcoes["baixo"])
+          - int(teclas[pygame.K_UP] or teclas[pygame.K_w] or touch_direcoes["cima"]))
+    jogador_movendo = bool(dx or dy)
+    if dx and dy:
+        dx *= 0.7071
+        dy *= 0.7071
+    if dx or dy:
+        if abs(dx) > abs(dy):
+            jogador_dir = "direita" if dx > 0 else "esquerda"
+        else:
+            jogador_dir = "baixo" if dy > 0 else "cima"
+        jogador_anim += 0.22
+        mover_com_colisoes(jogador, jogador_pos, dx * velocidade_jogador,
+                           dy * velocidade_jogador, solidos_atuais(), arena)
+    for porta in portas:
+        if porta["auto"] and not porta["aberta"] and jogador.colliderect(porta["rect"].inflate(18, 18)):
+            abrir_porta(porta, som=False)
+    atualizar_grade_se_preciso()
+    if gigil_estado == "missao" and gigil_missao:
+        atualizar_missao_gigil()
+    else:
+        atualizar_gigil()
+    if fase_atual == 1:
+        atualizar_fase1()
+    elif fase_atual == 2:
+        atualizar_fase2()
+    elif fase_atual == 3:
+        atualizar_fase3()
+    else:
+        atualizar_fase_extra()
+    atualizar_camera()
+
+
+_atualizar_gigil_original = atualizar_gigil
+_solidos_para_busca_original = solidos_para_busca
+
+def solidos_para_busca():
+    """A GIGIL evita apenas lasers ainda ativos nas fases estendidas."""
+    if fase_atual >= 4:
+        return (obstaculos
+                + [p["rect"] for p in portas if p["prog"] < 0.85 and not p["auto"]]
+                + [laser["rect"] for laser in lasers if laser_ligado(laser)])
+    return _solidos_para_busca_original()
+
+
+def atualizar_gigil():
+    """Nas fases novas, a GIGIL usa busca de caminho para não ficar presa nas paredes."""
+    global gigil_anim, gigil_pos, gigil_olhando, gigil_dir
+    if fase_atual < 4:
+        antes = gigil.center
+        _atualizar_gigil_original()
+        desloc_x, desloc_y = gigil.centerx - antes[0], gigil.centery - antes[1]
+        gigil_vel[0], gigil_vel[1] = float(desloc_x), float(desloc_y)
+        if abs(desloc_x) > abs(desloc_y) and abs(desloc_x) > 0:
+            gigil_dir = "direita" if desloc_x > 0 else "esquerda"
+            gigil_olhando = 1 if desloc_x > 0 else -1
+        elif abs(desloc_y) > 0:
+            # Sem sprite traseiro: a mascote mantém a vista lateral.
+            gigil_dir = "direita" if jogador.centerx >= gigil.centerx else "esquerda"
+        return
+    if not gigil_segue or gigil_estado == "presa":
+        return
+    antes = gigil.center
+    alvo = (jogador.centerx - 34, jogador.centery + 8)
+    dx = alvo[0] - gigil.centerx
+    dy = alvo[1] - gigil.centery
+    resultado = mover_gigil_ate(alvo, 16, velocidade_gigil)
+    desloc_x, desloc_y = gigil.centerx - antes[0], gigil.centery - antes[1]
+    gigil_vel[0], gigil_vel[1] = float(desloc_x), float(desloc_y)
+    if abs(desloc_x) > abs(desloc_y) and abs(desloc_x) > 0:
+        gigil_dir = "direita" if desloc_x > 0 else "esquerda"
+        gigil_olhando = 1 if desloc_x > 0 else -1
+    elif abs(desloc_y) > 0:
+        # A folha não precisa usar a vista traseira: GIGIL olha para o jogador.
+        gigil_dir = "direita" if jogador.centerx >= gigil.centerx else "esquerda"
+    if resultado == "movendo":
+        gigil_anim += 0.28
+    elif resultado == "sem_rota":
+        socorrer_gigil_travada()
+    gigil_pos = [float(gigil.x), float(gigil.y)]
+
+
+# Amplia o desenho do mundo sem alterar os recursos de desenho das três fases originais.
+_desenhar_mundo_original = desenhar_mundo
+
+def desenhar_mundo():
+    _desenhar_mundo_original()
+    if fase_atual < 4 or fase_extra_estado is None:
+        return
+    for laser in lasers:
+        r = laser["rect"]
+        if laser_ligado(laser):
+            pygame.draw.rect(mundo, (80, 8, 22), r.inflate(10, 8), border_radius=4)
+            pygame.draw.rect(mundo, (255, 48, 68), r, border_radius=3)
+            pygame.draw.line(mundo, (255, 205, 210), r.midtop, r.midbottom, 2)
+            desenhar_brilho(mundo, r.center, max(34, min(70, r.w + r.h // 2)), VERMELHO, 0.55)
+        else:
+            pygame.draw.rect(mundo, (50, 100, 78), r, 2, border_radius=3)
+            desenhar_texto("OFF", r.centerx, r.centery - 10, VERDE,
+                           fonte_mini, alvo=mundo, centro=True)
+    for item in fase_extra_estado["itens"]:
+        cx, cy = item.center
+        desenhar_brilho(mundo, (cx, cy), 35, CIANO, 0.55)
+        pygame.draw.polygon(mundo, (30, 130, 170),
+                            [(cx, cy - 15), (cx + 13, cy), (cx, cy + 15), (cx - 13, cy)])
+        pygame.draw.polygon(mundo, (155, 245, 255),
+                            [(cx, cy - 9), (cx + 7, cy), (cx, cy + 9), (cx - 7, cy)])
+    for botao in fase_extra_estado["botoes"]:
+        r = botao["rect"]
+        cor = VERDE if botao["pressionado"] else AMARELO
+        pygame.draw.rect(mundo, (18, 26, 42), r.inflate(8, 8), border_radius=7)
+        pygame.draw.rect(mundo, (34, 48, 66), r, border_radius=5)
+        pygame.draw.rect(mundo, cor, r, 3, border_radius=5)
+        pygame.draw.circle(mundo, cor, (r.centerx, r.centery), 6)
+        desenhar_texto(botao["label"], r.centerx, r.y - 19, BRANCO,
+                       fonte_mini, alvo=mundo, centro=True)
+
+
+# Completa a documentação curta de cada fase no menu de transição.
+# A função de desenho original usa objetivo_atual dinamicamente e, portanto,
+# já apresenta a missão correta das fases novas.
 
 
 
